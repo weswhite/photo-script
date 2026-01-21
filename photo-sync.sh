@@ -146,69 +146,102 @@ find_photos() {
     echo "Date range: $OLDEST_DATE to $NEWEST_DATE"
 }
 
+# Function to draw progress bar
+draw_progress() {
+    local current=$1
+    local total=$2
+    local filename=$3
+    local width=30
+    local percent=$((current * 100 / total))
+    local filled=$((current * width / total))
+    local empty=$((width - filled))
+
+    # Build the bar
+    local bar="["
+    for ((i=0; i<filled; i++)); do bar+="█"; done
+    for ((i=0; i<empty; i++)); do bar+="░"; done
+    bar+="]"
+
+    # Print with carriage return to overwrite
+    printf "\r${bar} %3d%% (%d/%d) %-20s" "$percent" "$current" "$total" "$filename"
+}
+
 # Function to copy photos with date-based organization
 copy_photos() {
     echo
     echo "Copying photos to NAS..."
     echo "Destination: $NAS_RAW_PATH"
-    
+    echo
+
     # Check if NAS path exists
     if [ ! -d "$NAS_RAW_PATH" ]; then
         echo -e "${RED}NAS RAW path not found: $NAS_RAW_PATH${NC}"
         echo "Please check your NAS connection and path."
         exit 1
     fi
-    
+
+    # Build file list first
+    FILE_LIST=()
+    for ext in $EXTENSIONS; do
+        while IFS= read -r -d '' file; do
+            FILE_LIST+=("$file")
+        done < <(find "$CARD_PATH" -name "$ext" -print0 2>/dev/null)
+    done
+
+    TOTAL=${#FILE_LIST[@]}
+    CURRENT=0
     COPIED_COUNT=0
     SKIPPED_COUNT=0
-    
-    for ext in $EXTENSIONS; do
-        find "$CARD_PATH" -name "$ext" 2>/dev/null | while read file; do
-            # Get file date (modification date as fallback)
-            if [[ "$OSTYPE" == "darwin"* ]]; then
-                FILE_DATE=$(stat -f "%Sm" -t "%Y-%m-%d" "$file")
+    ERROR_COUNT=0
+
+    for file in "${FILE_LIST[@]}"; do
+        ((CURRENT++))
+        FILENAME=$(basename "$file")
+
+        # Draw progress bar
+        draw_progress $CURRENT $TOTAL "$FILENAME"
+
+        # Get file date (modification date as fallback)
+        if [[ "$OSTYPE" == "darwin"* ]]; then
+            FILE_DATE=$(stat -f "%Sm" -t "%Y-%m-%d" "$file")
+        else
+            FILE_DATE=$(stat -c "%y" "$file" | cut -d' ' -f1)
+        fi
+
+        YEAR=$(echo $FILE_DATE | cut -d'-' -f1)
+        MONTH_DAY=$(echo $FILE_DATE | cut -d'-' -f2-3)
+
+        # Create destination directory
+        DEST_DIR="$NAS_RAW_PATH/$YEAR/$MONTH_DAY"
+        mkdir -p "$DEST_DIR"
+
+        DEST_FILE="$DEST_DIR/$FILENAME"
+
+        # Check if file already exists
+        if [ -f "$DEST_FILE" ]; then
+            ((SKIPPED_COUNT++))
+        else
+            if cp "$file" "$DEST_FILE" 2>/dev/null; then
+                ((COPIED_COUNT++))
             else
-                FILE_DATE=$(stat -c "%y" "$file" | cut -d' ' -f1)
+                ((ERROR_COUNT++))
             fi
-            
-            YEAR=$(echo $FILE_DATE | cut -d'-' -f1)
-            MONTH_DAY=$(echo $FILE_DATE | cut -d'-' -f2-3)
-            
-            # Create destination directory
-            DEST_DIR="$NAS_RAW_PATH/$YEAR/$MONTH_DAY"
-            mkdir -p "$DEST_DIR"
-            
-            # Get filename
-            FILENAME=$(basename "$file")
-            DEST_FILE="$DEST_DIR/$FILENAME"
-            
-            # Check if file already exists
-            if [ -f "$DEST_FILE" ]; then
-                echo -e "${YELLOW}Skipping (exists): $FILENAME${NC}"
-                echo $((SKIPPED_COUNT + 1)) > /tmp/skipped_count
-            else
-                echo "Copying: $FILENAME -> $YEAR/$MONTH_DAY/"
-                cp "$file" "$DEST_FILE"
-                if [ $? -eq 0 ]; then
-                    echo $((COPIED_COUNT + 1)) > /tmp/copied_count
-                else
-                    echo -e "${RED}Error copying: $FILENAME${NC}"
-                fi
-            fi
-        done
+        fi
     done
-    
-    # Get final counts
-    COPIED_COUNT=$(cat /tmp/copied_count 2>/dev/null || echo "0")
-    SKIPPED_COUNT=$(cat /tmp/skipped_count 2>/dev/null || echo "0")
-    
+
+    # Clear the progress line and show summary
+    echo
     echo
     echo -e "${GREEN}Import complete!${NC}"
     echo "Files copied: $COPIED_COUNT"
     echo "Files skipped: $SKIPPED_COUNT"
-    
-    # Cleanup temp files
-    rm -f /tmp/oldest_date /tmp/newest_date /tmp/copied_count /tmp/skipped_count
+    if [ $ERROR_COUNT -gt 0 ]; then
+        echo -e "${RED}Errors: $ERROR_COUNT${NC}"
+    fi
+
+    # Play completion sound and announcement (macOS)
+    afplay /System/Library/Sounds/Glass.aiff 2>/dev/null
+    say "Photo import complete" &
 }
 
 # Main execution
