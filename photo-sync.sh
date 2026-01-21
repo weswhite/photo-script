@@ -3,13 +3,13 @@
 # Photo Import Script for NAS
 # Detects SD cards, organizes photos by date into RAW/YYYY/MM-DD structure
 
-# Configuration - EDIT THESE PATHS
-NAS_RAW_PATH="/Volumes/YourNASName/RAW"  # macOS: /Volumes/NASName/RAW
-# For Linux: /mnt/nas/RAW or wherever your NAS is mounted
-# For Windows WSL: /mnt/c/path/to/nas/RAW
+# Configuration
+NAS_IP="192.168.1.32"
+NAS_SHARE="home"
+DEST_FOLDER="RAW"
 
 # Supported image extensions (add more as needed)
-EXTENSIONS="*.jpg *.JPG *.jpeg *.JPEG *.cr2 *.CR2 *.nef *.NEF *.arw *.ARW *.raw *.RAW *.dng *.DNG"
+EXTENSIONS="*.jpg *.JPG *.jpeg *.JPEG *.cr2 *.CR2 *.nef *.NEF *.arw *.ARW *.raw *.RAW *.dng *.DNG *.raf *.RAF"
 
 # Colors for output
 GREEN='\033[0;32m'
@@ -17,6 +17,19 @@ BLUE='\033[0;34m'
 YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m' # No Color
+
+# Detect NAS mount point
+detect_nas() {
+    NAS_MOUNT=$(mount | grep "$NAS_IP/$NAS_SHARE" | awk -F' on ' '{print $2}' | awk '{print $1}')
+
+    if [ -z "$NAS_MOUNT" ]; then
+        echo -e "${RED}NAS not found. Please connect to smb://$NAS_IP/$NAS_SHARE first.${NC}"
+        exit 1
+    fi
+
+    NAS_RAW_PATH="$NAS_MOUNT/$DEST_FOLDER"
+    echo -e "${GREEN}Found NAS at: $NAS_MOUNT${NC}"
+}
 
 echo -e "${BLUE}Photo Import Script${NC}"
 echo "=============================="
@@ -27,19 +40,22 @@ detect_sd_cards() {
     
     # macOS detection
     if [[ "$OSTYPE" == "darwin"* ]]; then
-        CARDS=$(ls /Volumes/ 2>/dev/null | grep -v "Macintosh HD" | grep -v "Preboot" | grep -v "Recovery")
+        CARDS=()
+        while IFS= read -r -d '' volume; do
+            CARDS+=("$(basename "$volume")")
+        done < <(find /Volumes -mindepth 1 -maxdepth 1 -type d ! -name "Macintosh HD" ! -name "Preboot" ! -name "Recovery" -print0 2>/dev/null)
     # Linux detection
     elif [[ "$OSTYPE" == "linux-gnu"* ]]; then
-        CARDS=$(ls /media/$USER/ 2>/dev/null)
-        if [ -z "$CARDS" ]; then
-            CARDS=$(ls /mnt/ 2>/dev/null | grep -v "nas")
+        CARDS=($(ls /media/$USER/ 2>/dev/null))
+        if [ ${#CARDS[@]} -eq 0 ]; then
+            CARDS=($(ls /mnt/ 2>/dev/null | grep -v "nas"))
         fi
     else
         echo -e "${RED}Unsupported OS. Please modify the script for your system.${NC}"
         exit 1
     fi
     
-    if [ -z "$CARDS" ]; then
+    if [ ${#CARDS[@]} -eq 0 ]; then
         echo -e "${YELLOW}No removable media detected.${NC}"
         echo "Please insert your SD card and try again."
         exit 1
@@ -47,7 +63,7 @@ detect_sd_cards() {
     
     echo -e "${GREEN}Found removable media:${NC}"
     local i=1
-    for card in $CARDS; do
+    for card in "${CARDS[@]}"; do
         echo "  $i) $card"
         ((i++))
     done
@@ -59,8 +75,14 @@ detect_sd_cards() {
         exit 0
     fi
     
-    # Get selected card
-    SELECTED_CARD=$(echo $CARDS | cut -d' ' -f$selection)
+    # Validate selection is a number and within range
+    if ! [[ "$selection" =~ ^[0-9]+$ ]] || [ "$selection" -lt 1 ] || [ "$selection" -gt ${#CARDS[@]} ]; then
+        echo -e "${RED}Invalid selection. Please enter a number between 1 and ${#CARDS[@]}.${NC}"
+        exit 1
+    fi
+    
+    # Get selected card (arrays are 0-indexed, but display is 1-indexed)
+    SELECTED_CARD="${CARDS[$((selection-1))]}"
     
     if [[ "$OSTYPE" == "darwin"* ]]; then
         CARD_PATH="/Volumes/$SELECTED_CARD"
@@ -191,6 +213,7 @@ copy_photos() {
 
 # Main execution
 main() {
+    detect_nas
     detect_sd_cards
     find_photos
     
